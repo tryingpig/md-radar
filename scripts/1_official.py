@@ -1,4 +1,4 @@
-"""1단계 — 펜타포트 공식 공지 수집 (링크 + 본문 + 이미지)
+﻿"""1단계 — 펜타포트 공식 공지 수집 (링크 + 본문 + 이미지)
 
 기존 1_pentaport_links.py / 1_pentaport_crawl.py 를 하나로 합친 것.
 링크만 보고 싶으면 --list 를 쓴다.
@@ -69,16 +69,36 @@ def parse_list(html: str) -> dict:
     return found
 
 
-def extract_body(html: str) -> dict:
+def trim_chrome(text: str, title: str) -> str:
+    """전역 메뉴/푸터를 걷어낸다.
+
+    imweb 본문 컨테이너 셀렉터가 안 잡히면 body 로 폴백하는데, 그러면
+    사이트 내비게이션(2,000자 남짓)이 본문 앞에 통째로 붙는다.
+    본문은 항상 '제목이 마지막으로 등장하는 지점' 뒤에서 시작하므로 거기서 자른다.
+    """
+    if not text or not title:
+        return text
+    pos = text.rfind(title)
+    if pos > 0:
+        text = text[pos + len(title):]
+    for marker in ("\n목록\n", "\n이전글", "\n다음글", "\nPREV", "\nNEXT"):
+        cut = text.find(marker)
+        if cut > 200:
+            text = text[:cut]
+    return text.strip()
+
+
+def extract_body(html: str, title: str = "") -> dict:
     """본문 텍스트 + 이미지 URL. imweb 은 컨테이너 클래스가 자주 바뀌어 넓게 잡는다."""
     soup = BeautifulSoup(html, "html.parser")
     node = (
         soup.select_one(".board_view_content")
+        or soup.select_one(".bd_view_cont")
         or soup.select_one("#contents")
         or soup.select_one(".content")
         or soup.body
     )
-    text = clean_text(node.get_text("\n")) if node else ""
+    text = trim_chrome(clean_text(node.get_text("\n")), title) if node else ""
 
     images, seen = [], set()
     if node:
@@ -137,7 +157,7 @@ def fetch_bodies(session: requests.Session, targets: list) -> list:
             res = session.get(t["url"], headers=HEADERS, timeout=25)
             res.raise_for_status()
             res.encoding = res.apparent_encoding or "utf-8"
-            body = extract_body(res.text)
+            body = extract_body(res.text, t["title"])
             results.append({**t, **body})
             print(f"  [OK] {t['title'][:44]} / 본문 {len(body['text'])}자 / 이미지 {len(body['images'])}장")
         except Exception as e:
@@ -157,7 +177,7 @@ def fetch_with_browser(targets: list) -> list:
         for t in targets:
             try:
                 page.goto(t["url"], wait_until="networkidle", timeout=40000)
-                body = extract_body(page.content())
+                body = extract_body(page.content(), t["title"])
                 results.append({**t, **body})
                 print(f"  [OK] {t['title'][:44]} / 본문 {len(body['text'])}자 / 이미지 {len(body['images'])}장")
             except Exception as e:
@@ -167,21 +187,34 @@ def fetch_with_browser(targets: list) -> list:
     return results
 
 
+MIN_CONTENT_BYTES = 40_000  # 이보다 작으면 로고/아이콘
+
+
 def cache_images(notices: list) -> None:
-    """공지 이미지를 로컬에 저장 — 3단계 vision 이 오프라인으로 돌 수 있게."""
+    """공지 이미지를 로컬에 저장 — 3단계 vision 이 오프라인으로 돌 수 있게.
+
+    본문 컨테이너를 못 잡으면 사이트 로고·SNS 아이콘까지 딸려 온다(한 공지당 10장 남짓).
+    실제 포스터는 1~2MB, 크롬 이미지는 수 KB라 크기로 갈린다.
+    안 거르면 vision 호출의 40%를 로고 읽는 데 쓴다.
+    """
     session = requests.Session()
     for n in notices:
-        files = []
-        for i, url in enumerate(n.get("images", [])[:12]):
+        files, chrome = [], 0
+        for i, url in enumerate(n.get("images", [])[:40]):
             ext = re.search(r"\.(jpg|jpeg|png|webp|gif)", url, re.I)
             ext = ("." + ext.group(1).lower()) if ext else ".jpg"
             dest = CACHE / "official" / f"{n['idx']}_{i}{ext}"
             saved = download_image(url, dest, session)
-            if saved:
-                files.append(str(saved.relative_to(DATA.parent)).replace("\\", "/"))
+            if not saved:
+                continue
+            if saved.stat().st_size < MIN_CONTENT_BYTES:
+                saved.unlink(missing_ok=True)
+                chrome += 1
+                continue
+            files.append(str(saved.relative_to(DATA.parent)).replace("\\", "/"))
         n["image_files"] = files
         if n.get("images"):
-            print(f"  이미지 {len(files)}/{len(n['images'])}장 저장 — {n['title'][:36]}")
+            print(f"  포스터 {len(files)}장 (로고 {chrome}장 제외) — {n['title'][:36]}")
 
 
 def main() -> None:

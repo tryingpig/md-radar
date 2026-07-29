@@ -98,7 +98,14 @@ def domestic_artists() -> list:
 # ---------------------------------------------------------------- text
 
 def clean_text(text: str) -> str:
-    text = re.sub(r"[ \t\xa0]+", " ", text or "")
+    """공백 정리 + NFKC 정규화.
+
+    펜타포트 공지 제목은 수학 볼드 유니코드로 쓰여 있다
+    ("𝗢𝗙𝗙𝗜𝗖𝗜𝗔𝗟 𝗠𝗗 𝗦𝗔𝗟𝗘𝗦"). NFKC 를 안 걸면 "MD" 부분일치가
+    전부 실패해서 정작 제일 중요한 공지를 놓친다.
+    """
+    text = unicodedata.normalize("NFKC", text or "")
+    text = re.sub(r"[ \t\xa0]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
