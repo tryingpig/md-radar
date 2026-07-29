@@ -1,0 +1,77 @@
+# 인스타 스크래핑 + 분류 (수동 실행)
+#
+# cron 을 일부러 안 걸었다. 이유:
+#  - Apify 는 결과 건수로 과금($2.70/1,000)이고 무료 크레딧은 월 $5다.
+#    51계정 × 15건 = 약 $2.1/회. 하루 4번 돌리면 첫날에 크레딧이 끝난다.
+#  - 기간 필터(onlyPostsNewerThan)가 매일 바뀌어 캐시도 안 먹는다.
+#  - 페스티벌이 8/2에 끝나므로 스케줄의 수명이 며칠뿐이다.
+# 필요할 때 Actions 탭에서 Run workflow 로 돌린다.
+#
+# 펜타포트 공식 공지 크롤링(1단계)은 여기 없다.
+# imweb 이 데이터센터 IP를 막아서 로컬에서만 돈다. → data/official.json 을 커밋해 둘 것.
+name: scrape
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "최근 며칠"
+        default: "30"
+      posts:
+        description: "계정당 게시물 수 (1~50)"
+        default: "15"
+      limit:
+        description: "앞 N팀만 (0 = 전체 51팀)"
+        default: "0"
+      pass2:
+        description: "멘션 후보 2패스도 실행"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 1패스 스크래핑
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        run: |
+          python scripts/2_scrape.py --yes \
+            --days "${{ inputs.days }}" \
+            --posts "${{ inputs.posts }}" \
+            --limit "${{ inputs.limit }}"
+
+      - name: 2패스 (멘션 후보)
+        if: ${{ inputs.pass2 }}
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        run: |
+          python scripts/2_scrape.py --pass2 --yes \
+            --days "${{ inputs.days }}" \
+            --posts "${{ inputs.posts }}"
+
+      - name: 분류
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python scripts/3_classify.py --instagram
+
+      - name: 커밋
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/posts.json
+          git diff --cached --quiet && echo "변경 없음" && exit 0
+          git commit -m "chore: posts.json 갱신"
+          git push
